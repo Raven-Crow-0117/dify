@@ -343,55 +343,63 @@ class WeaviateVector(BaseVector):
                     raise
 
     def search_by_vector(self, query_vector: list[float], **kwargs: Any) -> list[Document]:
-        """
-        Performs vector similarity search using the provided query vector.
+            """
+            Performs vector similarity search using the provided query vector.
 
-        Filters by document IDs if provided and applies score threshold.
-        Returns documents sorted by relevance score.
-        """
-        if not self._client.collections.exists(self._collection_name):
-            return []
+            Filters by document IDs if provided and applies score threshold.
+            Returns documents sorted by relevance score.
+            """
+            if not self._client.collections.exists(self._collection_name):
+                return []
 
-        col = self._client.collections.use(self._collection_name)
-        props = list({*self._attributes, "document_id", Field.TEXT_KEY.value})
+            col = self._client.collections.use(self._collection_name)
+            props = list({*self._attributes, "document_id", Field.TEXT_KEY.value})
 
-        where = None
-        doc_ids = kwargs.get("document_ids_filter") or []
-        if doc_ids:
-            ors = [Filter.by_property("document_id").equal(x) for x in doc_ids]
-            where = ors[0]
-            for f in ors[1:]:
-                where = where | f
+            where = None
+            doc_ids = kwargs.get("document_ids_filter") or []
+            if doc_ids:
+                ors = [Filter.by_property("document_id").equal(x) for x in doc_ids]
+                where = ors[0]
+                for f in ors[1:]:
+                    where = where | f
 
-        top_k = int(kwargs.get("top_k", 4))
-        score_threshold = float(kwargs.get("score_threshold") or 0.0)
+            top_k = int(kwargs.get("top_k", 4))
+            score_threshold = float(kwargs.get("score_threshold") or 0.0)
 
-        res = col.query.near_vector(
-            near_vector=query_vector,
-            limit=top_k,
-            return_properties=props,
-            return_metadata=MetadataQuery(distance=True),
-            include_vector=False,
-            filters=where,
-            target_vector="default",
-        )
+            # Check if collection uses named vectors for backward compatibility
+            # Legacy collections (created before Weaviate 1.24) don't have named vectors
+            config = col.config.get()
+            use_named_vectors = config.vector_config is not None and len(config.vector_config) > 0
 
-        docs: list[Document] = []
-        for obj in res.objects:
-            properties = dict(obj.properties or {})
-            text = properties.pop(Field.TEXT_KEY.value, "")
-            if obj.metadata and obj.metadata.distance is not None:
-                distance = obj.metadata.distance
-            else:
-                distance = 1.0
-            score = 1.0 - distance
+            query_kwargs: dict[str, Any] = {
+                "near_vector": query_vector,
+                "limit": top_k,
+                "return_properties": props,
+                "return_metadata": MetadataQuery(distance=True),
+                "include_vector": False,
+                "filters": where,
+            }
+            if use_named_vectors:
+                query_kwargs["target_vector"] = "default"
 
-            if score > score_threshold:
-                properties["score"] = score
-                docs.append(Document(page_content=text, metadata=properties))
+            res = col.query.near_vector(**query_kwargs)
 
-        docs.sort(key=lambda d: d.metadata.get("score", 0.0), reverse=True)
-        return docs
+            docs: list[Document] = []
+            for obj in res.objects:
+                properties = dict(obj.properties or {})
+                text = properties.pop(Field.TEXT_KEY.value, "")
+                if obj.metadata and obj.metadata.distance is not None:
+                    distance = obj.metadata.distance
+                else:
+                    distance = 1.0
+                score = 1.0 - distance
+
+                if score > score_threshold:
+                    properties["score"] = score
+                    docs.append(Document(page_content=text, metadata=properties))
+
+            docs.sort(key=lambda d: d.metadata.get("score", 0.0), reverse=True)
+            return docs
 
     def search_by_full_text(self, query: str, **kwargs: Any) -> list[Document]:
         """
